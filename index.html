@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Kids Radar" />
+  <title>Kids Song Radar</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --text:#f8fafc; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --err:#ef4444; }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin:0; padding:16px; padding-bottom:40px; background:var(--bg); color:var(--text); }
+    h1 { font-size:1.35rem; margin:0 0 4px; }
+    .sub { color:var(--muted); font-size:0.85rem; margin:0 0 16px; }
+    .card { background:var(--card); border-radius:14px; padding:14px; margin-bottom:14px; }
+    label { display:block; font-size:0.8rem; color:var(--muted); margin:10px 0 4px; }
+    input, select, textarea {
+      width:100%; padding:10px 12px; border-radius:10px; border:1px solid #334155;
+      background:#0b1220; color:var(--text); font-size:1rem;
+    }
+    .row { display:flex; gap:10px; }
+    .row > div { flex:1; }
+    button {
+      width:100%; margin-top:12px; padding:12px; border:0; border-radius:10px;
+      background:var(--accent); color:#082f49; font-weight:700; font-size:1rem;
+    }
+    button.secondary { background:#334155; color:var(--text); font-weight:600; }
+    .status { font-size:0.85rem; margin-top:8px; color:var(--muted); }
+    .status.ok { color:var(--ok); }
+    .status.err { color:var(--err); }
+    .item { border-top:1px solid #334155; padding:12px 0; }
+    .item:first-child { border-top:0; }
+    .item-head { display:flex; gap:10px; align-items:flex-start; }
+    .item-head input[type="checkbox"] { width:20px; height:20px; margin-top:2px; flex:0 0 auto; }
+    .title { font-weight:600; font-size:0.95rem; line-height:1.25; }
+    .meta { color:var(--muted); font-size:0.8rem; margin-top:4px; }
+    a { color:var(--accent); text-decoration:none; }
+    textarea { min-height:210px; font-size:0.85rem; line-height:1.35; }
+  </style>
+</head>
+<body>
+  <h1>Kids Song Radar</h1>
+  <p class="sub">Versione mobile per iPhone (YouTube Data API v3)</p>
+
+  <div class="card">
+    <label for="apiKey">YouTube API Key (salvata sul telefono)</label>
+    <input id="apiKey" type="password" placeholder="AIza..." />
+
+    <label for="query">Ricerca</label>
+    <input id="query" type="text" value="canzoni bambini routine lavarsi i denti" />
+
+    <div class="row">
+      <div>
+        <label for="lang">Lingua</label>
+        <select id="lang">
+          <option value="it">IT</option>
+          <option value="en">EN</option>
+        </select>
+      </div>
+      <div>
+        <label for="days">Ultimi giorni</label>
+        <input id="days" type="number" min="7" max="180" value="60" />
+      </div>
+      <div>
+        <label for="maxRes">Max video</label>
+        <input id="maxRes" type="number" min="5" max="25" value="10" />
+      </div>
+    </div>
+
+    <button id="btnFetch">Raccogli da YouTube</button>
+    <div id="status" class="status"></div>
+  </div>
+
+  <div class="card" id="resultsCard" style="display:none;">
+    <div class="row" style="align-items:center; justify-content:space-between;">
+      <strong>Video in cache (<span id="count">0</span>)</strong>
+      <select id="sortBy" style="width:auto; padding:6px 10px; font-size:0.85rem;">
+        <option value="views_per_day">Ordina: views/giorno</option>
+        <option value="engagement_pct">Ordina: engagement %</option>
+        <option value="views">Ordina: views</option>
+      </select>
+    </div>
+    <div id="list" style="margin-top:8px;"></div>
+    <button class="secondary" id="btnCsv">Esporta CSV</button>
+  </div>
+
+  <div class="card" id="briefCard" style="display:none;">
+    <strong>Genera Brief dai video spuntati</strong>
+    <div class="row">
+      <div>
+        <label for="bucket">Bucket</label>
+        <select id="bucket">
+          <option>Routine</option>
+          <option>Concetti base</option>
+          <option>Stagionali / Eventi</option>
+        </select>
+      </div>
+      <div>
+        <label for="age">Età target</label>
+        <input id="age" type="text" value="18–36 mesi" />
+      </div>
+    </div>
+    <button id="btnBrief">Genera bozza Brief</button>
+    <label for="briefOut">Brief Markdown</label>
+    <textarea id="briefOut" readonly></textarea>
+    <button class="secondary" id="btnCopy">Copia Brief</button>
+  </div>
+
+  <script>
+    const YT_BASE = "https://www.googleapis.com/youtube/v3";
+    const LS_KEY = "kids_radar_videos_v1";
+    const LS_API = "kids_radar_api_key";
+
+    const $ = id => document.getElementById(id);
+    let videos = JSON.parse(localStorage.getItem(LS_KEY) || "[]");
+    $("apiKey").value = localStorage.getItem(LS_API) || "";
+
+    function parseIsoDuration(iso = "") {
+      const m = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
+      if (!m) return 0;
+      return (+(m[1]||0))*3600 + (+(m[2]||0))*60 + (+(m[3]||0));
+    }
+
+    function setStatus(msg, cls = "") {
+      const el = $("status");
+      el.textContent = msg;
+      el.className = "status " + cls;
+    }
+
+    function enrich(v) {
+      const now = Date.now();
+      const pub = Date.parse(v.published_at) || now;
+      const ageDays = Math.max(1, (now - pub) / 86400000);
+      const views = Number(v.views || 0);
+      const likes = Number(v.likes || 0);
+      const comments = Number(v.comments || 0);
+      return {
+        ...v,
+        views_per_day: Math.round((views / ageDays) * 10) / 10,
+        engagement_pct: Math.round(((likes + comments) / Math.max(1, views)) * 10000) / 100,
+        url: `https://www.youtube.com/watch?v=${v.video_id}`
+      };
+    }
+
+    function render() {
+      const hasData = videos.length > 0;
+      $("resultsCard").style.display = hasData ? "block" : "none";
+      $("briefCard").style.display = hasData ? "block" : "none";
+      if (!hasData) return;
+
+      const sortBy = $("sortBy").value;
+      const list = videos.map(enrich).sort((a, b) => b[sortBy] - a[sortBy]);
+      $("count").textContent = list.length;
+
+      $("list").innerHTML = list.map((v, i) => `
+        <div class="item">
+          <div class="item-head">
+            <input type="checkbox" class="pick" value="${v.video_id}" ${i < 3 ? "checked" : ""} />
+            <div>
+              <div class="title">${v.title}</div>
+              <div class="meta">
+                ${v.channel} · <code>${v.lang}</code> · ${v.duration_sec}s<br/>
+                ${v.views.toLocaleString("it-IT")} views · <b>${v.views_per_day}</b> v/g · ${v.engagement_pct}% eng. ·
+                <a href="${v.url}" target="_blank">Apri</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    $("btnFetch").addEventListener("click", async () => {
+      const apiKey = $("apiKey").value.trim();
+      const q = $("query").value.trim();
+      const lang = $("lang").value;
+      const days = Number($("days").value) || 60;
+      const maxRes = Math.min(25, Math.max(5, Number($("maxRes").value) || 10));
+
+      if (!apiKey) return setStatus("Inserisci la YouTube API Key.", "err");
+      localStorage.setItem(LS_API, apiKey);
+
+      setStatus("Raccolta in corso...");
+      try {
+        const after = new Date(Date.now() - days * 86400000).toISOString();
+        const sUrl = `${YT_BASE}/search?part=id&type=video&safeSearch=strict&q=${encodeURIComponent(q)}&relevanceLanguage=${lang}&publishedAfter=${encodeURIComponent(after)}&maxResults=${maxRes}&key=${encodeURIComponent(apiKey)}`;
+        const sr = await fetch(sUrl);
+        if (!sr.ok) throw new Error(`HTTP ${sr.status} su search`);
+        const sData = await sr.json();
+        const ids = (sData.items || []).map(x => x.id?.videoId).filter(Boolean);
+        if (!ids.length) return setStatus("Nessun video trovato.", "err");
+
+        const vUrl = `${YT_BASE}/videos?part=snippet,statistics,contentDetails&id=${ids.join(",")}&key=${encodeURIComponent(apiKey)}`;
+        const vr = await fetch(vUrl);
+        if (!vr.ok) throw new Error(`HTTP ${vr.status} su videos`);
+        const vData = await vr.json();
+
+        const map = new Map(videos.map(v => [v.video_id, v]));
+        for (const it of (vData.items || [])) {
+          const sn = it.snippet || {};
+          const st = it.statistics || {};
+          const cd = it.contentDetails || {};
+          map.set(it.id, {
+            video_id: it.id,
+            query: q,
+            lang,
+            title: sn.title || "",
+            channel: sn.channelTitle || "",
+            published_at: sn.publishedAt || "",
+            duration_sec: parseIsoDuration(cd.duration),
+            views: Number(st.viewCount || 0),
+            likes: Number(st.likeCount || 0),
+            comments: Number(st.commentCount || 0)
+          });
+        }
+        videos = Array.from(map.values());
+        localStorage.setItem(LS_KEY, JSON.stringify(videos));
+        setStatus(`Salvati/aggiornati ${vData.items.length} video.`, "ok");
+        render();
+      } catch (e) {
+        setStatus("Errore: " + e.message, "err");
+      }
+    });
+
+    $("sortBy").addEventListener("change", render);
+
+    $("btnBrief").addEventListener("click", () => {
+      const pickedIds = Array.from(document.querySelectorAll(".pick:checked")).map(x => x.value);
+      const selected = videos.map(enrich).filter(v => pickedIds.includes(v.video_id));
+      const today = new Date().toISOString().slice(0, 10);
+      const lines = [
+        `# Brief Candidato — ${$("bucket").value}`,
+        `- **Data:** ${today}`,
+        `- **Target età:** ${$("age").value}`,
+        `- **Stato:** Da validare a voce + controllo pedagogico`,
+        "",
+        "## Riferimenti selezionati",
+        ...selected.map(v => `- **${v.title}** (${v.channel}, \`${v.lang}\`, ${v.views} views, ${v.views_per_day} v/g) — ${v.url}`),
+        "",
+        "## Struttura da compilare (Regola 70/30)",
+        "- **Hook (0–3s):** ",
+        "- **Strofa 1 (max 4 versi corti):** ",
+        "- **Ritornello (ripetuto 2x, rime semplici):** ",
+        "- **Chiusura / Loop:** ",
+        "",
+        "## Gate umano (prima di Suno)",
+        "- [ ] Letto ad alta voce in 30s senza inciampi",
+        "- [ ] Revisione pedagogica",
+        "- [ ] Ritmo adatto all'età"
+      ];
+      $("briefOut").value = lines.join("\n");
+    });
+
+    $("btnCopy").addEventListener("click", async () => {
+      const txt = $("briefOut").value;
+      if (!txt) return;
+      await navigator.clipboard.writeText(txt);
+      setStatus("Brief copiato negli appunti.", "ok");
+    });
+
+    $("btnCsv").addEventListener("click", () => {
+      const headers = ["video_id","lang","title","channel","duration_sec","views","views_per_day","engagement_pct","url"];
+      const rows = videos.map(enrich).map(v => headers.map(h => `"${String(v[h] ?? "").replace(/"/g,'""')}"`).join(","));
+      const blob = new Blob([[headers.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "kids_radar_griglia.csv";
+      a.click();
+    });
+
+    render();
+  </script>
+</body>
+</html>
