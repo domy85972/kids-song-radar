@@ -73,7 +73,7 @@
 
   <div class="card" id="resultsCard" style="display:none;">
     <div class="row" style="align-items:center; justify-content:space-between;">
-      <strong>Video in cache (<span id="count">0</span>)</strong>
+      <strong>Video in cache (<span id="count">0</span>)</strong> <button id="clearCacheBtn" class="secondary" type="button" style="width:auto; padding:6px 10px; font-size:0.85rem;">Svuota</button>
       <select id="sortBy" style="width:auto; padding:6px 10px; font-size:0.85rem;">
         <option value="views_per_day">Ordina: views/giorno</option>
         <option value="engagement_pct">Ordina: engagement %</option>
@@ -266,6 +266,13 @@
       a.download = "kids_radar_griglia.csv";
       a.click();
     });
+      document.getElementById("clearCacheBtn")?.addEventListener("click", () => {
+    if (!confirm("Vuoi svuotare tutti i video in cache? (La API Key resta salvata)")) return;
+    if (Array.isArray(videos)) videos.length = 0;
+    if (typeof save === "function") save();
+    render();
+    if (typeof setStatus === "function") setStatus("Cache video svuotata.");
+  });
 
     render();
   </script>
